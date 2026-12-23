@@ -9,26 +9,27 @@ on:
 jobs:
     ci:
         name: Build & Tests
-        runs-on: generic-small
+        runs-on: ubuntu-latest
 
         steps:
             - name: Checkout
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              uses: actions/checkout@v4
 
-            - name: Install static PHP 8.4
-              run: |
-                  set -euo pipefail
-                  dest="$RUNNER_TEMP/php"
-                  mkdir -p "$dest"
-                  curl -fsSL "https://dl.static-php.dev/v3/php-bin/gnu-bulk/php-8.4.28-cli-linux-x86_64.tar.gz" -o "$dest/php.tar.gz"
-                  tar -xzf "$dest/php.tar.gz" -C "$dest"
-                  rm -f "$dest/php.tar.gz"
-                  test -x "$dest/php"
-                  curl -fsSL "https://getcomposer.org/download/2.11.4/composer.phar" -o "$dest/composer.phar"
-                  printf '%s\n' '#!/usr/bin/env bash' "exec \"$dest/php\" \"$dest/composer.phar\" \"\$@\"" > "$dest/composer"
-                  chmod +x "$dest/php" "$dest/composer"
-                  echo "$dest" >> "$GITHUB_PATH"
-                  php -v
+            - name: Setup PHP
+              uses: shivammathur/setup-php@v2
+              with:
+                  php-version: 8.4
+                  extensions: composer:v2, flex, pcov
+                  coverage: pcov
+
+            - name: Cache Composer packages
+              id: composer-cache
+              uses: actions/cache@v4
+              with:
+                  path: vendor
+                  key: ${{ runner.os }}-php-${{ hashFiles('**/composer.lock') }}
+                  restore-keys: |
+                      ${{ runner.os }}-php-
 
             - name: Install vendors
               run: composer install --no-progress --ansi --no-scripts
@@ -46,7 +47,39 @@ jobs:
               run: composer cs-check
 
             - name: Run PHPStan
-              run: php -d memory_limit=1G tools/phpstan/vendor/bin/phpstan --ansi analyse src
+              run: composer phpstan
 
             - name: Run PHPUnit tests
-              run: vendor/bin/phpunit -c phpunit.xml --colors=never --no-coverage
+              run: |
+                  RAW_CODECOV_REPORT="php-coverage"
+                  echo "CODECOV_REPORT=$(echo $RAW_CODECOV_REPORT | sed 's/\.\*//')" >> $GITHUB_ENV
+                  vendor/bin/phpunit -c phpunit.xml --coverage-clover=coverage.xml
+
+            - name: Upload coverage file
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ${{ env.CODECOV_REPORT }}
+                  path: coverage.xml
+
+    upload_coverage:
+        name: "Upload coverage to Codecov"
+        runs-on: "ubuntu-latest"
+        needs:
+            - ci
+
+        steps:
+            - name: "Checkout"
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 2
+
+            - name: "Download coverage files"
+              uses: actions/download-artifact@v4
+              with:
+                  path: "reports"
+
+            - name: "Upload to Codecov"
+              uses: codecov/codecov-action@v4
+              with:
+                  directory: reports
+                  token: ${{ env.CODECOV_TOKEN }}
